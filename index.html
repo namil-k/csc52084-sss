@@ -1,0 +1,1365 @@
+<!doctype html>
+
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./style.css" />
+
+    <title>
+      CSC-52084-EP - Namil Kim - Screen-Space Perceptual Rendering of Human
+      Skin
+    </title>
+    <script>
+      MathJax = { tex: { inlineMath: [['$','$']], displayMath: [['$$','$$']] } };
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js" async></script>
+  </head>
+
+  <body>
+    <!-- nav tab bar -->
+    <nav id="nav">
+      <button class="nav-btn active" data-target="app">App</button>
+      <button class="nav-btn" data-target="report">Report</button>
+    </nav>
+
+    <!-- WebGPU App -->
+    <div id="app">
+      <div id="instructions-panel">
+        <div class="ctrl-group">
+          <h3>Camera</h3>
+          <p>Orbit: left-click drag</p>
+          <p>Zoom: scroll wheel</p>
+          <p>Pan: right-click drag</p>
+          <p>Reset: button in Controls panel</p>
+        </div>
+        <div class="ctrl-group">
+          <h3>SSS</h3>
+          <p>Toggle subsurface scattering on/off. Adjust <b>Width</b> to control blur spread.</p>
+          <p><b>Separable</b> — single pre-computed kernel (Jimenez 2015). Fast.</p>
+          <p><b>6-Gaussian</b> — 6 separate Gaussian blurs per d'Eon 2007. Red scatters further than blue. Accurate but slower.</p>
+        </div>
+        <div class="ctrl-group">
+          <h3>Bloom</h3>
+          <p>Adds glow around bright highlights. <b>Threshold</b> sets minimum brightness, <b>Intensity</b> controls glow strength, <b>Radius</b> controls spread.</p>
+        </div>
+        <div class="ctrl-group">
+          <h3>Light</h3>
+          <p>Move light with X/Y/Z sliders. Color presets follow color temperature scale (1800K–10000K). <b>Animate</b> orbits the light around the head.</p>
+        </div>
+        <div class="ctrl-group">
+          <h3>Skin</h3>
+          <p>Presets follow Fitzpatrick skin types I–VI. <b>Roughness</b> controls specular sharpness.</p>
+          <p><b>Blinn-Phong</b> — classic empirical shading</p>
+          <p><b>GGX PBR</b> — microfacet BRDF with Fresnel and geometric shadowing (from Assignment 4/6)</p>
+        </div>
+        <div class="ctrl-group">
+          <h3>Scene / Debug</h3>
+          <p>Toggle <b>Sphere</b> and <b>Teapot</b> as non-skin objects (matte=0, no SSS). Compare against the head.</p>
+          <p><b>Debug View</b> shows individual G-Buffer channels: Diffuse, Specular, Depth, Matte, Bloom.</p>
+        </div>
+      </div>
+      <canvas id="canvas"></canvas>
+      <div id="controls">
+        <div class="ctrl-group">
+          <h3>SSS</h3>
+          <label><input type="checkbox" id="sssOn" checked> Enable SSS</label>
+          <select id="sssMode">
+            <option value="separable">Separable (fast)</option>
+            <option value="6gauss">6-Gaussian (accurate)</option>
+          </select>
+          <label>Width <input type="range" id="sssWidth" min="0.001" max="0.15" step="0.001" value="0.015">
+            <span id="sssWidthVal">0.015</span></label>
+          <label><input type="checkbox" id="bloomOn" checked> Bloom</label>
+          <label>Threshold <input type="range" id="bloomThresh" min="0.01" max="1.0" step="0.01" value="0.3">
+            <span id="bloomThreshVal">0.30</span></label>
+          <label>Intensity <input type="range" id="bloomInt" min="0" max="5" step="0.1" value="1.0">
+            <span id="bloomIntVal">1.00</span></label>
+          <label>Radius <input type="range" id="bloomRadius" min="1" max="30" step="0.5" value="8">
+            <span id="bloomRadiusVal">8.0</span></label>
+        </div>
+
+        <div class="ctrl-group">
+          <h3>Light</h3>
+          <label>X <input type="range" id="lightX" min="-5" max="5" step="0.1" value="2">
+            <span id="lightXVal">2.0</span></label>
+          <label>Y <input type="range" id="lightY" min="-5" max="5" step="0.1" value="2">
+            <span id="lightYVal">2.0</span></label>
+          <label>Z <input type="range" id="lightZ" min="-5" max="5" step="0.1" value="3">
+            <span id="lightZVal">3.0</span></label>
+          <label>Intensity <input type="range" id="lightInt" min="0" max="3" step="0.05" value="1">
+            <span id="lightIntVal">1.00</span></label>
+          <div class="color-presets" id="lightPresets">
+            <button data-color="#ff9329" style="background:#ff9329" title="1800K Candle"></button>
+            <button data-color="#ffc58f" style="background:#ffc58f" title="2700K Tungsten"></button>
+            <button data-color="#ffd4a6" style="background:#ffd4a6" title="3200K Halogen"></button>
+            <button data-color="#fff4e5" style="background:#fff4e5" title="4000K Neutral"></button>
+            <button data-color="#ffffff" style="background:#fff" title="5500K Daylight"></button>
+            <button data-color="#c9e2ff" style="background:#c9e2ff" title="7000K Overcast"></button>
+            <button data-color="#adc1e5" style="background:#adc1e5" title="10000K Blue Sky"></button>
+          </div>
+          <input type="color" id="lightColor" value="#ffffff">
+          <label><input type="checkbox" id="lightAnim" checked> Animate</label>
+          <label>Speed <input type="range" id="lightSpeed" min="0.1" max="5" step="0.1" value="1">
+            <span id="lightSpeedVal">1.0</span></label>
+          <label>Radius <input type="range" id="lightRadius" min="0.5" max="8" step="0.1" value="3">
+            <span id="lightRadiusVal">3.0</span></label>
+        </div>
+
+        <div class="ctrl-group">
+          <h3>Skin</h3>
+          <div class="color-presets" id="skinPresets">
+            <button data-color="#ffe0c0" style="background:#ffe0c0" title="I"></button>
+            <button data-color="#f0c8a0" style="background:#f0c8a0" title="II"></button>
+            <button data-color="#d4a574" style="background:#d4a574" title="III"></button>
+            <button data-color="#b07840" style="background:#b07840" title="IV"></button>
+            <button data-color="#8c5a2e" style="background:#8c5a2e" title="V"></button>
+            <button data-color="#5c3318" style="background:#5c3318" title="VI"></button>
+          </div>
+          <input type="color" id="skinColor" value="#c77d4d">
+          <label>Roughness <input type="range" id="roughness" min="0.05" max="1" step="0.01" value="0.5">
+            <span id="roughnessVal">0.50</span></label>
+          <select id="brdfMode">
+            <option value="0">Blinn-Phong</option>
+            <option value="1" selected>GGX PBR</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group">
+          <h3>Debug View</h3>
+          <select id="debugMode">
+            <option value="0">Final</option>
+            <option value="1">Diffuse</option>
+            <option value="2">Specular</option>
+            <option value="3">Depth</option>
+            <option value="4">Matte</option>
+            <option value="5">Bloom</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group">
+          <h3>Scene</h3>
+          <label><input type="checkbox" id="showSphere"> Sphere (non-skin)</label>
+          <label><input type="checkbox" id="showTeapot"> Teapot (non-skin)</label>
+        </div>
+
+        <div class="ctrl-group">
+          <h3>Camera</h3>
+          <button id="camReset">Reset</button>
+        </div>
+      </div>
+    </div>
+
+    <section id="report">
+      <h1>Screen-Space Perceptual Rendering of Human Skin</h1>
+      <p class="report-meta">Namil Kim — CSC-52084-EP Image Synthesis — 2025-2026</p>
+
+      <h2>1. Introduction</h2>
+      <p>
+        Subsurface scattering (SSS) is a light transport phenomenon where photons penetrate a translucent surface,
+        scatter within the material, and exit at a different point. Human skin is a particularly important case:
+        it consists of multiple translucent layers (epidermis, dermis, subcutaneous tissue) that scatter light
+        at different rates depending on wavelength. Red light penetrates deeper than blue, producing the
+        characteristic warm, soft appearance of skin.
+      </p>
+      <p>
+        Traditional approaches simulate SSS in texture space, which requires UV-unwrapped geometry and
+        does not scale well when multiple characters are on screen. Jimenez et al. (2009) proposed a
+        screen-space approach that translates the diffusion simulation into a post-processing step,
+        making it easy to integrate into existing rendering pipelines.
+      </p>
+      <p>
+        This project implements a real-time screen-space SSS renderer in WebGPU, featuring two blur modes
+        (separable kernel and full 6-Gaussian), GGX PBR shading, bloom, tone mapping, and interactive
+        controls for all parameters.
+      </p>
+
+      <h2>2. Method</h2>
+
+      <h3>2.1 Rendering Pipeline</h3>
+      <p>The renderer uses a multi-pass deferred pipeline:</p>
+      <ol>
+        <li><b>G-Buffer Pass</b> — Renders the scene to four render targets using MRT (Multiple Render Targets):
+          diffuse irradiance (rgba16float), specular highlights (rgba16float), linear depth (r32float),
+          and a matte mask (r8unorm) distinguishing skin from non-skin objects.</li>
+        <li><b>SSS Blur Pass</b> — Applies screen-space subsurface scattering to the diffuse channel only,
+          using the depth buffer to modulate blur width.</li>
+        <li><b>Bloom Pass</b> — Extracts bright pixels above a threshold, applies a separable Gaussian blur,
+          and stores the result for additive compositing.</li>
+        <li><b>Composite Pass</b> — Combines the (blurred) diffuse, specular, bloom, and matte channels,
+          applies Reinhard tone mapping and sRGB gamma correction, and outputs to the canvas.</li>
+      </ol>
+
+      <h3>2.2 Separable SSS Blur</h3>
+      <p>
+        Following Jimenez et al. (2015), the SSS blur is implemented as a separable two-pass filter
+        (horizontal then vertical) using a pre-computed 11-sample kernel derived from the sum-of-Gaussians
+        diffusion profile. The kernel weights and offsets are taken from the reference implementation
+        (SeparableSSS.h, Quality 0).
+      </p>
+      <p>
+        The blur width at each pixel is modulated by depth to ensure that scattering occurs on the
+        object surface rather than in screen space:
+      </p>
+      $$s = \frac{1 / \tan(\text{fovy}/2)}{d}$$
+      $$\Delta = \frac{w \cdot s \cdot \vec{d}}{3}$$
+      <p>
+        where $w$ is the SSS width parameter (default 0.015), $d$ is the linear depth at the pixel,
+        and $\vec{d}$ is $(1,0)$ for the horizontal pass and $(0,1)$ for the vertical pass.
+      </p>
+
+      <h3>2.3 6-Gaussian Mode (d'Eon et al. 2007)</h3>
+      <p>
+        As an alternative to the single-kernel approximation, the renderer also implements the full
+        6-Gaussian diffusion profile from d'Eon et al. (2007). Each Gaussian has a different variance
+        and per-channel (RGB) weight:
+      </p>
+      <table class="report-table" style="margin:12px auto">
+        <caption style="caption-side:bottom;font-size:12px;color:#aaa;font-style:italic;padding-top:6px">Table 1: d'Eon et al. 2007 — 6-Gaussian diffusion profile parameters</caption>
+        <tr><th>i</th><th>$\sigma_i$</th><th>$w_R$</th><th>$w_G$</th><th>$w_B$</th></tr>
+        <tr><td>0</td><td>0.0064</td><td>0.233</td><td>0.455</td><td>0.649</td></tr>
+        <tr><td>1</td><td>0.0484</td><td>0.100</td><td>0.336</td><td>0.344</td></tr>
+        <tr><td>2</td><td>0.187</td><td>0.118</td><td>0.198</td><td>0.000</td></tr>
+        <tr><td>3</td><td>0.567</td><td>0.113</td><td>0.007</td><td>0.007</td></tr>
+        <tr><td>4</td><td>1.99</td><td>0.358</td><td>0.004</td><td>0.000</td></tr>
+        <tr><td>5</td><td>7.41</td><td>0.078</td><td>0.000</td><td>0.000</td></tr>
+      </table>
+      <p>
+        Red light has significant weight at wide variances (&sigma;<sub>4</sub>=1.99, &sigma;<sub>5</sub>=7.41),
+        causing it to scatter much further than blue, which is concentrated at narrow variances.
+        This produces the physically correct per-channel color bleeding visible at shadow boundaries.
+      </p>
+      <p>
+        Each Gaussian is applied as a separate separable blur (H+V), and the results are accumulated
+        with additive blending using per-channel weights. This requires 1 clear + 6&times;(2 blur + 1 accumulation)
+        + 1 copy = 20 render passes total, compared to just 2 for the separable mode.
+      </p>
+
+      <h3>2.4 BRDF Models</h3>
+      <p>
+        Two BRDF models are available, switchable at runtime:
+      </p>
+      <ul>
+        <li><b>Blinn-Phong</b> — Classic empirical model with a roughness-dependent shininess exponent.</li>
+        <li><b>GGX PBR</b> — Microfacet BRDF: $f_r = f_d + f_s$ where
+          $$f_d = \frac{\rho}{\pi}(1 - F_0), \quad f_s = \frac{D \cdot F \cdot G}{4}$$
+          with Trowbridge-Reitz NDF $D$, Schlick Fresnel $F$, and Smith $G$.
+          $F_0 = 0.04$ for dielectric (skin). Adapted from Assignment 4/6.</li>
+      </ul>
+
+      <h2>3. Implementation</h2>
+
+      <h3>3.1 WebGPU Architecture</h3>
+      <p>
+        The application is built with vanilla JavaScript (ES modules) and WGSL shaders, served as
+        static files. The head mesh (Lee Perry-Smith, CC BY 3.0) was pre-processed offline using
+        Python's <code>trimesh</code> library into typed arrays exported as an ES module,
+        eliminating the need for a runtime OBJ parser.
+      </p>
+
+      <h3>3.2 G-Buffer MRT</h3>
+      <p>
+        WebGPU's multiple render targets allow the G-Buffer pass to output all four channels in a
+        single draw call. The pipeline <code>targets</code> array and render pass
+        <code>colorAttachments</code> must match exactly in format and count.
+      </p>
+      <p>
+        A notable constraint: the <code>r32float</code> depth texture requires
+        <code>sampleType: "unfilterable-float"</code> in the bind group layout and must be read with
+        <code>textureLoad</code> rather than <code>textureSample</code>. This required explicit
+        (non-auto) bind group layouts for both the SSS blur and composite pipelines.
+      </p>
+
+      <h3>3.3 WGSL Constraints</h3>
+      <p>
+        WGSL enforces uniform control flow for <code>textureSample</code> calls. Since the SSS blur
+        shader contains an early return for background pixels (depth-dependent), all texture sampling
+        uses <code>textureSampleLevel</code> instead, which does not have this restriction.
+      </p>
+
+      <h3>3.4 Albedo Texture</h3>
+      <p>
+        The Lee Perry-Smith head model includes an albedo texture (<code>lambertian.jpg</code>).
+        The OBJ file was parsed manually (rather than using trimesh's default processing) to preserve
+        UV coordinates at seam boundaries. Each unique combination of (position, UV, normal) indices
+        produces a separate vertex, expanding the mesh from 8,844 to 35,368 vertices.
+      </p>
+      <p>
+        Two issues arose during integration. First, vertex normals read directly from the OBJ file
+        produced incorrect lighting — recomputing normals from face geometry resolved this.
+        Second, splitting vertices at UV seams created hard edges where normals were not averaged
+        across the seam. This was fixed by grouping vertices that share the same position and
+        averaging their accumulated face normals, regardless of UV assignment.
+      </p>
+      <p>
+        The texture is stored in sRGB color space (JPEG) and must be linearized in the shader via
+        <code>pow(texColor, 2.2)</code> before use in lighting calculations, as the entire pipeline
+        operates in linear space until the final sRGB conversion in the composite pass.
+      </p>
+
+      <h3>3.5 Per-Object Materials</h3>
+      <p>
+        To support mixed skin/non-skin scenes, a per-object uniform buffer is bound at
+        <code>@group(1) @binding(0)</code>, containing albedo color and a matte flag. The matte
+        value (1.0 for skin, 0.0 for non-skin) controls both SSS application and composite blending.
+        Non-skin objects (teapot, sphere) use a 1&times;1 white dummy texture and receive their color
+        from the uniform buffer instead.
+      </p>
+
+      <h2>4. Results</h2>
+
+      <h3>4.1 SSS On vs Off</h3>
+      <div class="report-figure">
+        <img src="assets/figures/fig1-sss-off.png" alt="SSS disabled">
+        <img src="assets/figures/fig1-sss-on.png" alt="SSS enabled">
+        <p class="report-caption">Figure 1: Comparison with SSS disabled (left) and enabled (right).
+          Note the softened shadow boundaries and warmer appearance with SSS.</p>
+      </div>
+
+      <p>
+        An interesting observation is that the SSS effect varies with camera distance. As the camera moves closer,
+        the depth-based scale factor $s = \frac{1/\tan(\text{fovy}/2)}{d}$ increases, producing a wider blur
+        and more pronounced scattering. At greater distances, the blur narrows and SSS becomes subtle.
+        This matches real-world perception — skin translucency is most noticeable in close-up views.
+      </p>
+
+      <h3>4.2 Separable vs 6-Gaussian</h3>
+      <div class="report-figure">
+        <img src="assets/figures/fig2-separable.png" alt="Separable mode">
+        <img src="assets/figures/fig2-6gauss.png" alt="6-Gaussian mode">
+        <p class="report-caption">Figure 2: Separable (left) vs 6-Gaussian (right). The 6-Gaussian mode
+          produces subtle red color bleeding at shadow boundaries due to per-channel variance separation.</p>
+      </div>
+      <p>
+        The difference between the two modes is most visible at shadow boundaries on the nose, chin,
+        and forehead. In separable mode, the blur is uniform across all channels. In 6-Gaussian mode,
+        the red channel scatters noticeably further due to its high weight at wide variances
+        ($\sigma_4 = 1.99$, $w_R = 0.358$), while blue remains concentrated near the surface.
+        This per-channel separation is physically motivated: in real skin, longer-wavelength (red) light
+        penetrates deeper into the dermis and scatters over a wider area.
+      </p>
+
+      <h3>4.3 Bloom Effect</h3>
+      <div class="report-figure">
+        <img src="assets/figures/fig3-bloom-off.png" alt="Bloom off">
+        <img src="assets/figures/fig3-bloom-on.png" alt="Bloom on">
+        <p class="report-caption">Figure 3: Bloom adds a natural glow around bright specular highlights.</p>
+      </div>
+
+      <p>
+        Bloom is applied before tone mapping, which means it operates in the linear HDR domain.
+        The bright extraction threshold determines which pixels contribute to the glow. A lower
+        threshold captures more of the diffuse surface, while a higher threshold isolates only
+        the strongest specular highlights. The effect is most noticeable when the light source
+        is positioned to create strong specular reflections on the forehead or nose.
+      </p>
+
+      <h3>4.4 Skin vs Non-Skin Objects</h3>
+      <div class="report-figure">
+        <img src="assets/figures/fig4-mixed.png" alt="Mixed skin and non-skin objects" style="max-width:100%;flex:none">
+        <p class="report-caption">Figure 4: The head (matte=1) receives SSS blur while the teapot and sphere (matte=0)
+          retain sharp lighting, demonstrating selective application of subsurface scattering.</p>
+      </div>
+
+      <p>
+        The matte mask cleanly separates SSS-eligible pixels from non-skin geometry. The teapot and
+        sphere retain hard, well-defined shadow edges characteristic of opaque materials, while the
+        head exhibits the soft, diffused transitions expected from translucent skin. This side-by-side
+        comparison demonstrates that SSS is not merely a global blur — it is a material-specific
+        effect that must be selectively applied.
+      </p>
+
+      <h3>4.5 BRDF Comparison</h3>
+      <div class="report-figure">
+        <img src="assets/figures/fig5-blinn.png" alt="Blinn-Phong">
+        <img src="assets/figures/fig5-ggx.png" alt="GGX PBR">
+        <p class="report-caption">Figure 5: Blinn-Phong (left) vs GGX PBR (right). GGX produces more
+          physically accurate specular highlights with Fresnel rim lighting.</p>
+      </div>
+
+      <p>
+        The GGX model produces a tighter, more concentrated specular highlight that responds
+        naturally to roughness changes. At low roughness, the highlight is sharp and mirror-like;
+        at high roughness, it broadens into a diffuse sheen. The Schlick Fresnel term adds
+        increased reflectance at grazing angles (visible at the silhouette edges of the head),
+        which is absent in the simpler Blinn-Phong model. Both models are adapted from the course
+        Assignment 4/6 implementation and are switchable at runtime for comparison.
+      </p>
+
+      <h3>4.6 Debug Views</h3>
+      <div class="report-figure">
+        <img src="assets/figures/diffuse.png" alt="Diffuse" style="flex:1;min-width:0;max-width:20%">
+        <img src="assets/figures/specular.png" alt="Specular" style="flex:1;min-width:0;max-width:20%">
+        <img src="assets/figures/depth.png" alt="Depth" style="flex:1;min-width:0;max-width:20%">
+        <img src="assets/figures/matte.png" alt="Matte" style="flex:1;min-width:0;max-width:20%">
+        <img src="assets/figures/bloom.png" alt="Bloom" style="flex:1;min-width:0;max-width:20%">
+        <p class="report-caption">Figure 6: G-Buffer debug views — Diffuse, Specular, Depth, Matte, and Bloom channels (light intensity increased to make channels more visible).</p>
+      </div>
+
+      <h2>5. Conclusion</h2>
+      <p>
+        This project demonstrates that screen-space subsurface scattering can produce perceptually
+        convincing skin rendering in real time using WebGPU. The separable blur approximation offers
+        a good balance between quality and performance, while the full 6-Gaussian mode provides
+        more physically accurate per-channel scattering at the cost of additional render passes.
+      </p>
+      <p>
+        Several limitations remain. While albedo texture mapping is implemented, normal maps
+        and specular AO textures are not yet integrated, limiting fine surface detail.
+        Transmittance (light passing through thin geometry such as ears) is not implemented.
+        The SSS blur can produce halo artifacts at silhouette edges where skin meets the background.
+        Additionally, the current implementation uses a single point light; the reference demo uses
+        a 3-point lighting setup with shadow maps.
+      </p>
+      <p>
+        Future improvements could include normal and specular AO texture mapping,
+        transmittance for thin features, stencil-based SSS masking to eliminate halo artifacts,
+        and multiple light sources with shadow mapping.
+      </p>
+
+      <h3>References</h3>
+      <ul class="report-refs">
+        <li>Jimenez, J., Sundstedt, V., and Gutierrez, D. 2009. Screen-Space Perceptual Rendering of Human Skin. <i>ACM Trans. Appl. Percept.</i> 6, 4, Article 23.</li>
+        <li>Jimenez, J., et al. 2015. Separable Subsurface Scattering. <i>Computer Graphics Forum</i> 34, 6.</li>
+        <li>d'Eon, E., Luebke, D., and Enderton, E. 2007. Efficient Rendering of Human Skin. <i>Proc. Eurographics Symposium on Rendering.</i></li>
+        <li>Jimenez, J. and Gutierrez, D. 2012. Separable SSS Reference Implementation. <a href="https://github.com/iryoku/separable-sss">github.com/iryoku/separable-sss</a></li>
+        <li>McGuire, M. 2017. Computer Graphics Archive. <a href="https://casual-effects.com/data">casual-effects.com/data</a> (Lee Perry-Smith Head, CC BY 3.0).</li>
+      </ul>
+    </section>
+
+    <!-- main -->
+    <script type="module">
+      import {
+        mat4Multiply,
+        vec3Length,
+        vec3Add,
+        vec3Sub,
+        vec3Cross,
+        vec3Normalize,
+      } from "./lib/math.js";
+      import { createSphere } from "./lib/geometry.js";
+      import {
+        createCamera,
+        updateCamera,
+        lookAt,
+        getCameraPosition,
+        pan,
+      } from "./lib/camera.js";
+      import {
+        hexToSrgb,
+        srgbToLinear,
+        srgbVec3ToLinear,
+        linearToSrgb,
+        linearVec3ToSrgb,
+        srgbToHex,
+      } from "./lib/color.js";
+      import { createGPUBuffer } from "./lib/gpu-utils.js";
+      import { positions, normals, uvs, indices } from "./lib/head-geometry.js";
+      import { positions as teapotPos, normals as teapotNrm, indices as teapotIdx } from "./lib/teapot-geometry.js";
+
+      async function main() {
+        const canvas = document.getElementById("canvas");
+        if (!navigator.gpu) throw new Error("WebGPU not supported");
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error("No GPU adapter found");
+        const device = await adapter.requestDevice();
+        const context = canvas.getContext("webgpu");
+        const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
+        context.configure({ device, format: canvasFormat });
+
+        canvas.width = canvas.clientWidth * devicePixelRatio;
+        canvas.height = canvas.clientHeight * devicePixelRatio;
+        const W = canvas.width;
+        const H = canvas.height;
+
+        // vertex/index buffers
+        const posBuffer = createGPUBuffer(device, positions, GPUBufferUsage.VERTEX);
+        const nrmBuffer = createGPUBuffer(device, normals, GPUBufferUsage.VERTEX);
+        const uvBuffer  = createGPUBuffer(device, uvs, GPUBufferUsage.VERTEX);
+        const idxBuffer = createGPUBuffer(device, indices, GPUBufferUsage.INDEX);
+
+        // load albedo texture
+        const albedoImg = new Image();
+        albedoImg.src = "./assets/lpshead/lambertian.jpg";
+        await albedoImg.decode();
+        const albedoBitmap = await createImageBitmap(albedoImg);
+        const albedoTex = device.createTexture({
+          size: [albedoBitmap.width, albedoBitmap.height],
+          format: "rgba8unorm",
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        device.queue.copyExternalImageToTexture(
+          { source: albedoBitmap },
+          { texture: albedoTex },
+          [albedoBitmap.width, albedoBitmap.height],
+        );
+        const albedoSampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+
+        // dummy 1x1 white texture for non-textured objects
+        const dummyTex = device.createTexture({
+          size: [1, 1], format: "rgba8unorm",
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        device.queue.writeTexture(
+          { texture: dummyTex }, new Uint8Array([255, 255, 255, 255]),
+          { bytesPerRow: 4 }, [1, 1],
+        );
+
+        // depth texture
+        const depthTex = device.createTexture({
+          size: [W, H],
+          format: "depth24plus",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+
+        // G-Buffer textures
+        const gbufDiffuse = device.createTexture({
+          size: [W, H],
+          format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        const gbufSpecular = device.createTexture({
+          size: [W, H],
+          format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        const gbufDepth = device.createTexture({
+          size: [W, H],
+          format: "r32float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        const gbufMatte = device.createTexture({
+          size: [W, H],
+          format: "r8unorm",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+
+        // teapot mesh (right side)
+        const teapotPosBuffer = createGPUBuffer(device, teapotPos, GPUBufferUsage.VERTEX);
+        const teapotNrmBuffer = createGPUBuffer(device, teapotNrm, GPUBufferUsage.VERTEX);
+        const teapotUvBuffer  = createGPUBuffer(device, new Float32Array(teapotPos.length / 3 * 2), GPUBufferUsage.VERTEX);
+        const teapotIdxBuffer = createGPUBuffer(device, teapotIdx, GPUBufferUsage.INDEX);
+
+        // sphere mesh (left side)
+        const sphereRaw = createSphere(0.35, 32, 32);
+        const sphereOffPos = new Float32Array(sphereRaw.positions.length);
+        for (let i = 0; i < sphereRaw.positions.length; i += 3) {
+          sphereOffPos[i]     = sphereRaw.positions[i] - 1.2;
+          sphereOffPos[i + 1] = sphereRaw.positions[i + 1];
+          sphereOffPos[i + 2] = sphereRaw.positions[i + 2];
+        }
+        const spherePosBuffer = createGPUBuffer(device, sphereOffPos, GPUBufferUsage.VERTEX);
+        const sphereNrmBuffer = createGPUBuffer(device, sphereRaw.normals, GPUBufferUsage.VERTEX);
+        const sphereUvBuffer  = createGPUBuffer(device, new Float32Array(sphereRaw.positions.length / 3 * 2), GPUBufferUsage.VERTEX);
+        const sphereIdxBuffer = createGPUBuffer(device, sphereRaw.indices, GPUBufferUsage.INDEX);
+
+        // uniform buffer (mvp 64 + mv 64 + lightPos 16 + camPos 16 + lightColor 16 + skinColor 16 = 192)
+        const uniformBuf = device.createBuffer({
+          size: 192,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+
+        // per-object uniform (color rgb + matte = 16 bytes)
+        const headObjBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const teapotObjBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const sphereObjBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(teapotObjBuf, 0, new Float32Array([0.8, 0.8, 0.8, 0.0]));
+        device.queue.writeBuffer(sphereObjBuf, 0, new Float32Array([0.6, 0.7, 0.9, 0.0]));
+
+        // SSS temp texture (for ping-pong blur)
+        const sssTemp = device.createTexture({
+          size: [W, H],
+          format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+
+        // load shaders
+        const gbufShaderCode = await fetch("./shaders/main.wgsl").then(r => r.text());
+        const compShaderCode = await fetch("./shaders/composite.wgsl").then(r => r.text());
+        const sssShaderCode = await fetch("./shaders/sss-blur.wgsl").then(r => r.text());
+        const gaussShaderCode = await fetch("./shaders/gauss-blur.wgsl").then(r => r.text());
+        const accumShaderCode = await fetch("./shaders/accumulate.wgsl").then(r => r.text());
+        const bloomExtCode = await fetch("./shaders/bloom-extract.wgsl").then(r => r.text());
+        const bloomBlurCode = await fetch("./shaders/bloom-blur.wgsl").then(r => r.text());
+        const gbufModule = device.createShaderModule({ code: gbufShaderCode });
+        const compModule = device.createShaderModule({ code: compShaderCode });
+        const sssModule = device.createShaderModule({ code: sssShaderCode });
+        const gaussModule = device.createShaderModule({ code: gaussShaderCode });
+        const accumModule = device.createShaderModule({ code: accumShaderCode });
+        const bloomExtModule = device.createShaderModule({ code: bloomExtCode });
+        const bloomBlurModule = device.createShaderModule({ code: bloomBlurCode });
+
+        // G-Buffer pipeline (MRT: 4 targets)
+        const gbufPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: {
+            module: gbufModule,
+            entryPoint: "vsMain",
+            buffers: [
+              {
+                arrayStride: 12,
+                attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }],
+              },
+              {
+                arrayStride: 12,
+                attributes: [{ shaderLocation: 1, offset: 0, format: "float32x3" }],
+              },
+              {
+                arrayStride: 8,
+                attributes: [{ shaderLocation: 2, offset: 0, format: "float32x2" }],
+              },
+            ],
+          },
+          fragment: {
+            module: gbufModule,
+            entryPoint: "fsMain",
+            targets: [
+              { format: "rgba16float" },
+              { format: "rgba16float" },
+              { format: "r32float",  writeMask: GPUColorWrite.RED },
+              { format: "r8unorm",   writeMask: GPUColorWrite.RED },
+            ],
+          },
+          primitive: { topology: "triangle-list", cullMode: "back" },
+          depthStencil: {
+            format: "depth24plus",
+            depthWriteEnabled: true,
+            depthCompare: "less",
+          },
+        });
+
+        // G-Buffer bind groups
+        const gbufBindGroup = device.createBindGroup({
+          layout: gbufPipeline.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
+        });
+        const headBindGroup = device.createBindGroup({
+          layout: gbufPipeline.getBindGroupLayout(1),
+          entries: [
+            { binding: 0, resource: { buffer: headObjBuf } },
+            { binding: 1, resource: albedoTex.createView() },
+            { binding: 2, resource: albedoSampler },
+          ],
+        });
+        const teapotBindGroup = device.createBindGroup({
+          layout: gbufPipeline.getBindGroupLayout(1),
+          entries: [
+            { binding: 0, resource: { buffer: teapotObjBuf } },
+            { binding: 1, resource: dummyTex.createView() },
+            { binding: 2, resource: albedoSampler },
+          ],
+        });
+        const sphereBindGroup = device.createBindGroup({
+          layout: gbufPipeline.getBindGroupLayout(1),
+          entries: [
+            { binding: 0, resource: { buffer: sphereObjBuf } },
+            { binding: 1, resource: dummyTex.createView() },
+            { binding: 2, resource: albedoSampler },
+          ],
+        });
+
+        // SSS blur pipeline (explicit layout for r32float depth texture)
+        const linearSampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+
+        const sssBindGroupLayout = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float" } },
+            { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+            { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+          ],
+        });
+        const sssPipelineLayout = device.createPipelineLayout({
+          bindGroupLayouts: [sssBindGroupLayout],
+        });
+
+        const sssPipeline = device.createRenderPipeline({
+          layout: sssPipelineLayout,
+          vertex: { module: sssModule, entryPoint: "vsMain" },
+          fragment: {
+            module: sssModule,
+            entryPoint: "fsMain",
+            targets: [{ format: "rgba16float" }],
+          },
+          primitive: { topology: "triangle-list" },
+        });
+
+        // SSS params: dir(vec2f) + sssWidth(f32) + fovy(f32) = 16 bytes
+        const sssParamsH = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const sssParamsV = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(sssParamsH, 0, new Float32Array([1, 0, 0.05, Math.PI / 4]));
+        device.queue.writeBuffer(sssParamsV, 0, new Float32Array([0, 1, 0.05, Math.PI / 4]));
+
+        const sssBindGroupH = device.createBindGroup({
+          layout: sssBindGroupLayout,
+          entries: [
+            { binding: 0, resource: gbufDiffuse.createView() },
+            { binding: 1, resource: gbufDepth.createView() },
+            { binding: 2, resource: linearSampler },
+            { binding: 3, resource: { buffer: sssParamsH } },
+          ],
+        });
+        const sssBindGroupV = device.createBindGroup({
+          layout: sssBindGroupLayout,
+          entries: [
+            { binding: 0, resource: sssTemp.createView() },
+            { binding: 1, resource: gbufDepth.createView() },
+            { binding: 2, resource: linearSampler },
+            { binding: 3, resource: { buffer: sssParamsV } },
+          ],
+        });
+
+        // 6-Gaussian mode resources
+        const tempB = device.createTexture({
+          size: [W, H], format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        const accumTex = device.createTexture({
+          size: [W, H], format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+
+        // gauss blur pipeline (same bind group layout as SSS blur)
+        const gaussPipeline = device.createRenderPipeline({
+          layout: sssPipelineLayout,
+          vertex: { module: gaussModule, entryPoint: "vsMain" },
+          fragment: {
+            module: gaussModule, entryPoint: "fsMain",
+            targets: [{ format: "rgba16float" }],
+          },
+          primitive: { topology: "triangle-list" },
+        });
+
+        // accumulate pipeline (additive blending)
+        const accumBindGroupLayout = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+            { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+          ],
+        });
+        const accumPipeline = device.createRenderPipeline({
+          layout: device.createPipelineLayout({ bindGroupLayouts: [accumBindGroupLayout] }),
+          vertex: { module: accumModule, entryPoint: "vsMain" },
+          fragment: {
+            module: accumModule, entryPoint: "fsMain",
+            targets: [{
+              format: "rgba16float",
+              blend: {
+                color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+                alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
+              },
+            }],
+          },
+          primitive: { topology: "triangle-list" },
+        });
+
+        // d'Eon et al. 2007 — 6 Gaussians
+        const deonSigmas  = [0.0064, 0.0484, 0.187, 0.567, 1.99, 7.41];
+        const deonWeights = [
+          [0.233, 0.455, 0.649],
+          [0.100, 0.336, 0.344],
+          [0.118, 0.198, 0.000],
+          [0.113, 0.007, 0.007],
+          [0.358, 0.004, 0.000],
+          [0.078, 0.000, 0.000],
+        ];
+
+        // create per-Gaussian buffers and bind groups
+        const gaussBindGroupsH = [];
+        const gaussBindGroupsV = [];
+        const accumBindGroups = [];
+        const gaussBufsH = [];
+        const gaussBufsV = [];
+        const accumBufs = [];
+
+        for (let i = 0; i < 6; i++) {
+          const bH = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+          const bV = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+          const bA = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+          device.queue.writeBuffer(bA, 0, new Float32Array([...deonWeights[i], 0]));
+          gaussBufsH.push(bH);
+          gaussBufsV.push(bV);
+          accumBufs.push(bA);
+
+          gaussBindGroupsH.push(device.createBindGroup({
+            layout: sssBindGroupLayout,
+            entries: [
+              { binding: 0, resource: gbufDiffuse.createView() },
+              { binding: 1, resource: gbufDepth.createView() },
+              { binding: 2, resource: linearSampler },
+              { binding: 3, resource: { buffer: bH } },
+            ],
+          }));
+          gaussBindGroupsV.push(device.createBindGroup({
+            layout: sssBindGroupLayout,
+            entries: [
+              { binding: 0, resource: sssTemp.createView() },
+              { binding: 1, resource: gbufDepth.createView() },
+              { binding: 2, resource: linearSampler },
+              { binding: 3, resource: { buffer: bV } },
+            ],
+          }));
+          accumBindGroups.push(device.createBindGroup({
+            layout: accumBindGroupLayout,
+            entries: [
+              { binding: 0, resource: tempB.createView() },
+              { binding: 1, resource: linearSampler },
+              { binding: 2, resource: { buffer: bA } },
+            ],
+          }));
+        }
+
+        // copy bind group (accumTex → gbufDiffuse with weight 1,1,1)
+        const copyWeightBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(copyWeightBuf, 0, new Float32Array([1, 1, 1, 0]));
+        const copyBindGroup = device.createBindGroup({
+          layout: accumBindGroupLayout,
+          entries: [
+            { binding: 0, resource: accumTex.createView() },
+            { binding: 1, resource: linearSampler },
+            { binding: 2, resource: { buffer: copyWeightBuf } },
+          ],
+        });
+
+        // Bloom resources
+        const bloomA = device.createTexture({
+          size: [W, H], format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        const bloomB = device.createTexture({
+          size: [W, H], format: "rgba16float",
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+
+        const bloomExtPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: bloomExtModule, entryPoint: "vsMain" },
+          fragment: { module: bloomExtModule, entryPoint: "fsMain", targets: [{ format: "rgba16float" }] },
+          primitive: { topology: "triangle-list" },
+        });
+        const bloomParamsBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bloomExtBindGroup = device.createBindGroup({
+          layout: bloomExtPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: gbufDiffuse.createView() },
+            { binding: 1, resource: gbufSpecular.createView() },
+            { binding: 2, resource: linearSampler },
+            { binding: 3, resource: { buffer: bloomParamsBuf } },
+          ],
+        });
+
+        const bloomBlurPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: bloomBlurModule, entryPoint: "vsMain" },
+          fragment: { module: bloomBlurModule, entryPoint: "fsMain", targets: [{ format: "rgba16float" }] },
+          primitive: { topology: "triangle-list" },
+        });
+        const bloomBlurBufH = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bloomBlurBufV = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bloomBlurBindH = device.createBindGroup({
+          layout: bloomBlurPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: bloomA.createView() },
+            { binding: 1, resource: linearSampler },
+            { binding: 2, resource: { buffer: bloomBlurBufH } },
+          ],
+        });
+        const bloomBlurBindV = device.createBindGroup({
+          layout: bloomBlurPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: bloomB.createView() },
+            { binding: 1, resource: linearSampler },
+            { binding: 2, resource: { buffer: bloomBlurBufV } },
+          ],
+        });
+
+        // Composite pipeline (explicit layout for r32float depth)
+        const compBindGroupLayout = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+            { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+            { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float" } },
+            { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+            { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+            { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+          ],
+        });
+        const compPipelineLayout = device.createPipelineLayout({
+          bindGroupLayouts: [compBindGroupLayout],
+        });
+
+        const compPipeline = device.createRenderPipeline({
+          layout: compPipelineLayout,
+          vertex: { module: compModule, entryPoint: "vsMain" },
+          fragment: {
+            module: compModule,
+            entryPoint: "fsMain",
+            targets: [{ format: canvasFormat }],
+          },
+          primitive: { topology: "triangle-list" },
+        });
+
+        // composite params: debugMode(u32) + 3x padding = 16 bytes
+        const compParamsBuf = device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+
+        const compBindGroup = device.createBindGroup({
+          layout: compBindGroupLayout,
+          entries: [
+            { binding: 0, resource: gbufDiffuse.createView() },
+            { binding: 1, resource: gbufSpecular.createView() },
+            { binding: 2, resource: gbufMatte.createView() },
+            { binding: 3, resource: gbufDepth.createView() },
+            { binding: 4, resource: bloomA.createView() },
+            { binding: 5, resource: linearSampler },
+            { binding: 6, resource: { buffer: compParamsBuf } },
+          ],
+        });
+
+        // camera
+        const aspect = W / H;
+        const camera = createCamera(aspect);
+        camera.pitch = 0.1;
+        updateCamera(camera);
+
+        const lightPos = [2.0, 2.0, 3.0];
+
+        // UI elements
+        const ui = {
+          sssOn: document.getElementById("sssOn"),
+          sssWidth: document.getElementById("sssWidth"),
+          sssMode: document.getElementById("sssMode"),
+          bloomOn: document.getElementById("bloomOn"),
+          bloomThresh: document.getElementById("bloomThresh"),
+          bloomThreshVal: document.getElementById("bloomThreshVal"),
+          bloomInt: document.getElementById("bloomInt"),
+          bloomIntVal: document.getElementById("bloomIntVal"),
+          bloomRadius: document.getElementById("bloomRadius"),
+          bloomRadiusVal: document.getElementById("bloomRadiusVal"),
+          sssWidthVal: document.getElementById("sssWidthVal"),
+          lightX: document.getElementById("lightX"),
+          lightY: document.getElementById("lightY"),
+          lightZ: document.getElementById("lightZ"),
+          lightXVal: document.getElementById("lightXVal"),
+          lightYVal: document.getElementById("lightYVal"),
+          lightZVal: document.getElementById("lightZVal"),
+          lightInt: document.getElementById("lightInt"),
+          lightIntVal: document.getElementById("lightIntVal"),
+          lightColor: document.getElementById("lightColor"),
+          lightAnim: document.getElementById("lightAnim"),
+          lightSpeed: document.getElementById("lightSpeed"),
+          lightSpeedVal: document.getElementById("lightSpeedVal"),
+          lightRadius: document.getElementById("lightRadius"),
+          lightRadiusVal: document.getElementById("lightRadiusVal"),
+          skinColor: document.getElementById("skinColor"),
+          roughness: document.getElementById("roughness"),
+          roughnessVal: document.getElementById("roughnessVal"),
+          brdfMode: document.getElementById("brdfMode"),
+          debugMode: document.getElementById("debugMode"),
+          showSphere: document.getElementById("showSphere"),
+          showTeapot: document.getElementById("showTeapot"),
+          camReset: document.getElementById("camReset"),
+        };
+
+        ui.sssWidth.oninput = () => { ui.sssWidthVal.textContent = parseFloat(ui.sssWidth.value).toFixed(3); };
+        ui.lightX.oninput = () => { ui.lightXVal.textContent = parseFloat(ui.lightX.value).toFixed(1); };
+        ui.lightY.oninput = () => { ui.lightYVal.textContent = parseFloat(ui.lightY.value).toFixed(1); };
+        ui.lightZ.oninput = () => { ui.lightZVal.textContent = parseFloat(ui.lightZ.value).toFixed(1); };
+        ui.lightInt.oninput = () => { ui.lightIntVal.textContent = parseFloat(ui.lightInt.value).toFixed(2); };
+        ui.lightSpeed.oninput = () => { ui.lightSpeedVal.textContent = parseFloat(ui.lightSpeed.value).toFixed(1); };
+        ui.lightRadius.oninput = () => { ui.lightRadiusVal.textContent = parseFloat(ui.lightRadius.value).toFixed(1); };
+        document.getElementById("lightPresets").addEventListener("click", (e) => {
+          const btn = e.target.closest("button");
+          if (!btn) return;
+          ui.lightColor.value = btn.dataset.color;
+        });
+        document.getElementById("skinPresets").addEventListener("click", (e) => {
+          const btn = e.target.closest("button");
+          if (!btn) return;
+          ui.skinColor.value = btn.dataset.color;
+        });
+        ui.roughness.oninput = () => { ui.roughnessVal.textContent = parseFloat(ui.roughness.value).toFixed(2); };
+        ui.bloomThresh.oninput = () => { ui.bloomThreshVal.textContent = parseFloat(ui.bloomThresh.value).toFixed(2); };
+        ui.bloomInt.oninput = () => { ui.bloomIntVal.textContent = parseFloat(ui.bloomInt.value).toFixed(2); };
+        ui.bloomRadius.oninput = () => { ui.bloomRadiusVal.textContent = parseFloat(ui.bloomRadius.value).toFixed(1); };
+        ui.camReset.onclick = () => {
+          camera.yaw = 0; camera.pitch = 0.1; camera.radius = 3.0;
+          camera.target = [0, 0, 0];
+        };
+
+        // mouse events
+        canvas.addEventListener("mousedown", (e) => {
+          camera.lastX = e.clientX;
+          camera.lastY = e.clientY;
+          if (e.button === 0) camera.dragging = true;
+          if (e.button === 1 || e.button === 2) camera.panning = true;
+        });
+        window.addEventListener("mouseup", () => {
+          camera.dragging = false;
+          camera.panning = false;
+        });
+        canvas.addEventListener("mousemove", (e) => {
+          const dx = e.clientX - camera.lastX;
+          const dy = e.clientY - camera.lastY;
+          camera.lastX = e.clientX;
+          camera.lastY = e.clientY;
+          if (camera.dragging) {
+            camera.yaw -= dx * camera.rotateSpeed;
+            camera.pitch += dy * camera.rotateSpeed;
+            const maxP = Math.PI / 2 - 0.01;
+            camera.pitch = Math.max(-maxP, Math.min(maxP, camera.pitch));
+          }
+          if (camera.panning) {
+            pan(camera, dx, -dy);
+          }
+        });
+        canvas.addEventListener("wheel", (e) => {
+          e.preventDefault();
+          camera.radius *= 1 + e.deltaY * camera.zoomSpeed;
+          camera.radius = Math.max(camera.minRadius, Math.min(camera.maxRadius, camera.radius));
+        }, { passive: false });
+        canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+        // render loop
+        function frame() {
+          updateCamera(camera);
+          const mvp = mat4Multiply(camera.projMat, camera.viewMat);
+          const mv = camera.viewMat;
+          const eye = getCameraPosition(camera);
+
+          // read UI values
+          const sssEnabled = ui.sssOn.checked;
+          const sssW = parseFloat(ui.sssWidth.value);
+          const sssMode = ui.sssMode.value;
+          const debugMode = parseInt(ui.debugMode.value);
+          const lightIntensity = parseFloat(ui.lightInt.value);
+          const lc = hexToSrgb(ui.lightColor.value);
+          const lcLin = srgbVec3ToLinear(lc);
+          const sc = hexToSrgb(ui.skinColor.value);
+          const scLin = srgbVec3ToLinear(sc);
+
+          // animated light
+          if (ui.lightAnim.checked) {
+            const spd = parseFloat(ui.lightSpeed.value);
+            const rad = parseFloat(ui.lightRadius.value);
+            const t = performance.now() * 0.001 * spd;
+            lightPos[0] = rad * Math.sin(t);
+            lightPos[1] = parseFloat(ui.lightY.value);
+            lightPos[2] = rad * Math.cos(t);
+            ui.lightX.value = lightPos[0].toFixed(1);
+            ui.lightZ.value = lightPos[2].toFixed(1);
+            ui.lightXVal.textContent = lightPos[0].toFixed(1);
+            ui.lightZVal.textContent = lightPos[2].toFixed(1);
+          } else {
+            lightPos[0] = parseFloat(ui.lightX.value);
+            lightPos[1] = parseFloat(ui.lightY.value);
+            lightPos[2] = parseFloat(ui.lightZ.value);
+          }
+
+          const uniformData = new Float32Array(48);
+          uniformData.set(mvp, 0);
+          uniformData.set(mv, 16);
+          uniformData.set([lightPos[0], lightPos[1], lightPos[2], lightIntensity], 32);
+          const brdfMode = parseFloat(ui.brdfMode.value);
+          uniformData.set([eye[0], eye[1], eye[2], brdfMode], 36);
+          uniformData.set([lcLin[0], lcLin[1], lcLin[2], 0], 40);
+          const rough = parseFloat(ui.roughness.value);
+          uniformData.set([scLin[0], scLin[1], scLin[2], rough], 44);
+          device.queue.writeBuffer(uniformBuf, 0, uniformData);
+
+          // update SSS width
+          device.queue.writeBuffer(sssParamsH, 0, new Float32Array([1, 0, sssW, Math.PI / 4]));
+          device.queue.writeBuffer(sssParamsV, 0, new Float32Array([0, 1, sssW, Math.PI / 4]));
+
+          // bloom params
+          const bloomEnabled = ui.bloomOn.checked;
+          const bloomThresh = parseFloat(ui.bloomThresh.value);
+          const bloomIntensity = parseFloat(ui.bloomInt.value);
+          const bloomRadius = parseFloat(ui.bloomRadius.value);
+          device.queue.writeBuffer(bloomParamsBuf, 0, new Float32Array([bloomThresh, bloomIntensity, 0, 0]));
+          device.queue.writeBuffer(bloomBlurBufH, 0, new Float32Array([1, 0, bloomRadius, 0]));
+          device.queue.writeBuffer(bloomBlurBufV, 0, new Float32Array([0, 1, bloomRadius, 0]));
+
+          // update composite params
+          const compU32 = new Uint32Array(4);
+          compU32[0] = debugMode;
+          compU32[1] = bloomEnabled ? 1 : 0;
+          const compF32 = new Float32Array(compU32.buffer);
+          compF32[2] = bloomIntensity;
+          device.queue.writeBuffer(compParamsBuf, 0, compU32);
+
+          // update per-object uniforms
+          device.queue.writeBuffer(headObjBuf, 0, new Float32Array([scLin[0], scLin[1], scLin[2], 1.0]));
+
+          const encoder = device.createCommandEncoder();
+
+          // Pass 1: G-Buffer MRT
+          const gbufPass = encoder.beginRenderPass({
+            colorAttachments: [
+              {
+                view: gbufDiffuse.createView(),
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                loadOp: "clear",
+                storeOp: "store",
+              },
+              {
+                view: gbufSpecular.createView(),
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                loadOp: "clear",
+                storeOp: "store",
+              },
+              {
+                view: gbufDepth.createView(),
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                loadOp: "clear",
+                storeOp: "store",
+              },
+              {
+                view: gbufMatte.createView(),
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                loadOp: "clear",
+                storeOp: "store",
+              },
+            ],
+            depthStencilAttachment: {
+              view: depthTex.createView(),
+              depthClearValue: 1.0,
+              depthLoadOp: "clear",
+              depthStoreOp: "store",
+            },
+          });
+          gbufPass.setPipeline(gbufPipeline);
+          gbufPass.setBindGroup(0, gbufBindGroup);
+
+          // head (always drawn)
+          gbufPass.setBindGroup(1, headBindGroup);
+          gbufPass.setVertexBuffer(0, posBuffer);
+          gbufPass.setVertexBuffer(1, nrmBuffer);
+          gbufPass.setVertexBuffer(2, uvBuffer);
+          gbufPass.setIndexBuffer(idxBuffer, "uint32");
+          gbufPass.drawIndexed(indices.length);
+
+          if (ui.showSphere.checked) {
+            gbufPass.setBindGroup(1, sphereBindGroup);
+            gbufPass.setVertexBuffer(0, spherePosBuffer);
+            gbufPass.setVertexBuffer(1, sphereNrmBuffer);
+            gbufPass.setVertexBuffer(2, sphereUvBuffer);
+            gbufPass.setIndexBuffer(sphereIdxBuffer, "uint32");
+            gbufPass.drawIndexed(sphereRaw.indices.length);
+          }
+          if (ui.showTeapot.checked) {
+            gbufPass.setBindGroup(1, teapotBindGroup);
+            gbufPass.setVertexBuffer(0, teapotPosBuffer);
+            gbufPass.setVertexBuffer(1, teapotNrmBuffer);
+            gbufPass.setVertexBuffer(2, teapotUvBuffer);
+            gbufPass.setIndexBuffer(teapotIdxBuffer, "uint32");
+            gbufPass.drawIndexed(teapotIdx.length);
+          }
+          gbufPass.end();
+
+          // SSS blur passes (skip if disabled)
+          if (sssEnabled && sssMode === "separable") {
+            // Separable: single H+V pass with pre-computed kernel
+            const sssPassH = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: sssTemp.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            sssPassH.setPipeline(sssPipeline);
+            sssPassH.setBindGroup(0, sssBindGroupH);
+            sssPassH.draw(3);
+            sssPassH.end();
+
+            const sssPassV = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: gbufDiffuse.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            sssPassV.setPipeline(sssPipeline);
+            sssPassV.setBindGroup(0, sssBindGroupV);
+            sssPassV.draw(3);
+            sssPassV.end();
+
+          } else if (sssEnabled && sssMode === "6gauss") {
+            // 6-Gaussian: per-Gaussian H+V blur → accumulate
+            // update gauss params with current sssWidth
+            for (let i = 0; i < 6; i++) {
+              device.queue.writeBuffer(gaussBufsH[i], 0, new Float32Array([1, 0, deonSigmas[i] * sssW, Math.PI / 4]));
+              device.queue.writeBuffer(gaussBufsV[i], 0, new Float32Array([0, 1, deonSigmas[i] * sssW, Math.PI / 4]));
+            }
+
+            // clear accumulator
+            const clearPass = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: accumTex.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            clearPass.end();
+
+            for (let i = 0; i < 6; i++) {
+              // H blur: gbufDiffuse → sssTemp
+              const pH = encoder.beginRenderPass({
+                colorAttachments: [{
+                  view: sssTemp.createView(),
+                  loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  storeOp: "store",
+                }],
+              });
+              pH.setPipeline(gaussPipeline);
+              pH.setBindGroup(0, gaussBindGroupsH[i]);
+              pH.draw(3);
+              pH.end();
+
+              // V blur: sssTemp → tempB
+              const pV = encoder.beginRenderPass({
+                colorAttachments: [{
+                  view: tempB.createView(),
+                  loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  storeOp: "store",
+                }],
+              });
+              pV.setPipeline(gaussPipeline);
+              pV.setBindGroup(0, gaussBindGroupsV[i]);
+              pV.draw(3);
+              pV.end();
+
+              // accumulate: tempB * weight → accumTex (additive)
+              const pA = encoder.beginRenderPass({
+                colorAttachments: [{
+                  view: accumTex.createView(),
+                  loadOp: "load",
+                  storeOp: "store",
+                }],
+              });
+              pA.setPipeline(accumPipeline);
+              pA.setBindGroup(0, accumBindGroups[i]);
+              pA.draw(3);
+              pA.end();
+            }
+
+            // copy accumulator → gbufDiffuse for composite to read
+            const copyPass = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: gbufDiffuse.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            copyPass.setPipeline(accumPipeline);
+            // reuse accumBindGroup with weight=1,1,1 to copy
+            copyPass.setBindGroup(0, copyBindGroup);
+            copyPass.draw(3);
+            copyPass.end();
+          }
+
+          // Bloom passes
+          if (!bloomEnabled) {
+            const bClear = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: bloomA.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            bClear.end();
+          } else {
+            // extract bright pixels → bloomA
+            const bExt = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: bloomA.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            bExt.setPipeline(bloomExtPipeline);
+            bExt.setBindGroup(0, bloomExtBindGroup);
+            bExt.draw(3);
+            bExt.end();
+
+            // H blur: bloomA → bloomB
+            const bH = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: bloomB.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            bH.setPipeline(bloomBlurPipeline);
+            bH.setBindGroup(0, bloomBlurBindH);
+            bH.draw(3);
+            bH.end();
+
+            // V blur: bloomB → bloomA
+            const bV = encoder.beginRenderPass({
+              colorAttachments: [{
+                view: bloomA.createView(),
+                loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                storeOp: "store",
+              }],
+            });
+            bV.setPipeline(bloomBlurPipeline);
+            bV.setBindGroup(0, bloomBlurBindV);
+            bV.draw(3);
+            bV.end();
+          }
+
+          // Composite → canvas
+          const compPass = encoder.beginRenderPass({
+            colorAttachments: [{
+              view: context.getCurrentTexture().createView(),
+              clearValue: { r: 0.08, g: 0.08, b: 0.1, a: 1 },
+              loadOp: "clear",
+              storeOp: "store",
+            }],
+          });
+          compPass.setPipeline(compPipeline);
+          compPass.setBindGroup(0, compBindGroup);
+          compPass.draw(3);
+          compPass.end();
+
+          device.queue.submit([encoder.finish()]);
+          requestAnimationFrame(frame);
+        }
+        frame();
+      }
+
+      const pages = {
+        app: document.getElementById("app"),
+        report: document.getElementById("report"),
+      };
+
+      function showPage(name) {
+        Object.entries(pages).forEach(([key, el]) => {
+          if (key === "app") {
+            el.style.display = name === "app" ? "flex" : "none";
+          } else {
+            el.classList.toggle("visible", key === name);
+          }
+        });
+      }
+
+      document.getElementById("nav").addEventListener("click", (e) => {
+        const btn = e.target.closest(".nav-btn");
+        if (!btn) return;
+
+        document
+          .querySelectorAll(".nav-btn")
+          .forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+
+        showPage(btn.dataset.target);
+      });
+
+      main().catch(e => console.error("main() failed:", e));
+    </script>
+  </body>
+</html>
